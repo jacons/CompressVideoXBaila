@@ -41,12 +41,12 @@ def make_intro(watermark_path:Path, output_path:Path)->bool:
 
 
 def process_video(watermark_path:Path, video_path:Path, output_file:Path)->bool:
+
     filter_str = (
         "[0:v]scale=1080:1920[vid];"
         "[1:v]scale=200:-1[wm];"
         "[vid][wm]overlay=main_w-overlay_w-20:main_h-overlay_h-20"
     )
-
     command = [
         ffmpeg_path,
         "-y",
@@ -54,19 +54,20 @@ def process_video(watermark_path:Path, video_path:Path, output_file:Path)->bool:
         "-i", watermark_path.as_posix(),
         "-filter_complex", filter_str,
         "-map_metadata", "0",
+        "-map_metadata:s:v", "0:s:v",
+        "-map_metadata:s:a", "0:s:a",
+        "-movflags", "use_metadata_tags",
         "-c:v", "libx265",
-        # CAMBIO 1: Preset da 'ultrafast' a 'slower' o 'veryslow'
-        "-preset", "slower",
-        # CAMBIO 2: Uso di CRF invece di bitrate fisso per efficienza massima
-        "-crf", "23",
-        # CAMBIO 3: Ottimizzazione per contenuti visivi (psnr/ssim)
-        "-x265-params", "pools=*:aq-mode=3:strong-intra-smoothing=0",
+        "-preset", "ultrafast",
+        "-x265-params", '"pools=*"',
+        "-threads", "0",
+        "-b:v", "5M",
+        "-maxrate", "8M",
+        "-bufsize", "10M",
         "-pix_fmt", "yuv420p",
         "-tag:v", "hvc1",
         "-c:a", "aac",
         "-b:a", "128k",
-        # CAMBIO 4: Ottimizzazione per streaming web (faststart)
-        "-movflags", "+faststart",
         output_file.as_posix()
     ]
     try:
