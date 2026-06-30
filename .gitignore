@@ -3,3 +3,8 @@
 /compressed/
 /to_compress/
 /thumbnail/
+.DS_Store
+__pycache__/
+.idea/
+.venv/
+.claude/
