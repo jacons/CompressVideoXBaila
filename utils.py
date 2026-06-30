@@ -32,7 +32,7 @@ def make_intro(watermark_path: Path, output_path: Path) -> bool:
         output_path.as_posix()
     ]
     try:
-        subprocess.run(command, check=True, capture_output=False, text=True)
+        subprocess.run(command, check=True)
         return True
     except subprocess.CalledProcessError as e:
         print(f"Errore FFmpeg (Status {e.returncode}):")
@@ -66,7 +66,7 @@ def process_video(watermark_path: Path, video_path: Path, output_file: Path) -> 
         output_file.as_posix()
     ]
     try:
-        subprocess.run(command, check=True, capture_output=False, text=True)
+        subprocess.run(command, check=True, capture_output=True)
         return True
     except subprocess.CalledProcessError as e:
         print(f"Errore FFmpeg (Status {e.returncode}):")
@@ -88,7 +88,7 @@ def concat_video(intro_path:Path, video_path:Path, output_path:Path)->bool:
     ]
 
     try:
-        subprocess.run(command, check=True, capture_output=False, text=True)
+        subprocess.run(command, check=True, capture_output=True)
         return True
     except subprocess.CalledProcessError as e:
         print(f"Errore FFmpeg (Status {e.returncode}):")
@@ -105,7 +105,7 @@ def get_thumbnail(video_path:Path, thumbnail_path:Path )->bool:
         thumbnail_path.as_posix()
     ]
     try:
-        subprocess.run(command, check=True, capture_output=False, text=True)
+        subprocess.run(command, check=True, capture_output=True)
         return True
     except subprocess.CalledProcessError as e:
         print(f"Errore FFmpeg (Status {e.returncode}):")
