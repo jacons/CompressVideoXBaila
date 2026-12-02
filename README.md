@@ -5,22 +5,20 @@ A small, FFmpeg-powered batch pipeline to **brand, compress and prepare vertical
 For every source clip the pipeline:
 
 1. **Watermarks** the video (logo placed in the bottom-right corner).
-2. **Compresses** it to a web-friendly H.265 / 720×1280 file with a controlled bitrate.
+2. **Compresses** it to web-friendly H.265, at most 720×1280, without upscaling or stretching.
 3. **Prepends a branded intro** (a 1-second white card with a fade-in watermark).
-4. **Generates a thumbnail** from the final clip.
 
-The result is an optimized, ready-to-upload video plus its cover image.
+The result is an optimized, ready-to-upload video.
 
 ## How it works
 
 The core logic lives in [`utils.py`](utils.py), which wraps a bundled `ffmpeg` binary. Each function builds an FFmpeg command and runs it through `subprocess`:
 
-| Function                                                         | What it does                                                                                                                                                                                                                                                                               |
-|------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `make_intro(output_path, watermark_path=None, bg_color="white")` | Builds a 1s, 720×1280 intro clip (background `bg_color`) with a silent audio track. With a `watermark_path` the logo fades in centered; without one you get a plain card. Run once per school (`media/intro_baila.mp4`, `media/intro_sombras.mp4`, `media/intro_general.mp4`).             |
-| `process_video(video_path, output_file, watermark_path=None)`    | Scales the source to 720×1280 and writes a **near-lossless intermediate** (`libx264`, `crf 16`) — the real compression happens in `concat_video`, so the file isn't squeezed twice. Pass a `watermark_path` to overlay the logo in the bottom-right corner; omit it for an unbranded file. |
-| `concat_video(intro_path, video_path, output_path)`              | Concatenates the intro and the processed video into a single file (video + audio) and applies the **final H.265 encode** (`libx265`, `preset slow`, `crf 22`, `+faststart`).                                                                                                               |
-| `get_thumbnail(video_path, thumbnail_path)`                      | Extracts a single high-quality frame at the 5-second mark as the thumbnail.                                                                                                                                                                                                                |
+| Function                                                            | What it does                                                                                                                                                                                                                                                                   |
+|---------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `make_intro(output_path, watermark_path=None, bg_color="white")`    | Builds a 1s, 720×1280 intro clip (background `bg_color`) with a silent audio track. With a `watermark_path` the logo fades in centered; without one you get a plain card. Run once per school (`media/intro_baila.mp4`, `media/intro_sombras.mp4`, `media/intro_general.mp4`). |
+| `process_video(video_path, output_file, watermark_path=None)`       | Fits the source inside 720×1280, preserving aspect ratio and never enlarging it; writes a high-quality intermediate (`libx264`, `crf 16`). The watermark scales with the video width.                                                                                          |
+| `concat_video(intro_path, video_path, output_path, *, source_path)` | Fits the intro/outro cards to the intermediate and normalizes their frame rates. Tries H.265 CRF 22, then two-pass encoding if necessary to meet the original file's size budget.                                                                                              |
 
 Three notebooks orchestrate these steps over a whole folder of clips:
 
@@ -35,12 +33,19 @@ Three notebooks orchestrate these steps over a whole folder of clips:
 ### Encoding choices
 
 - **Codec:** H.265 / HEVC (`libx265`, `-tag:v hvc1`) for strong compression at good quality.
-- **Resolution:** 720×1280 (vertical 9:16).
-- **Quality:** `crf 22`, no bitrate ceiling. Raise the CRF (24/26) for smaller files. Don't re-add `-maxrate`/
-  `-bufsize`: the `concat` filter emits a bogus framerate, x265 sizes its VBV budget from it and throttles the video
-  to ~300 kb/s whatever the CRF says.
-- **One lossy pass:** `process_video` only builds a near-lossless intermediate; all the compression is in
-  `concat_video`.
+- **Resolution:** fits inside 720×1280, keeping smaller sources at their original size (rounded down to even
+  dimensions).
+- **Quality and size:** first try `crf 22`. Accept only files at most **95% of the original bytes**, including both
+  cards.
+  If needed, encode in two passes with `video bitrate = target bytes × 0.97 × 8 / final duration − audio bitrate`.
+  The 3% reserve covers muxing and rate-control variation. Two-pass encoding allocates the video budget across easy
+  and complex scenes; it can take two additional encodes. Audio uses AAC at up to 128 kb/s, never a higher target than
+  the original audio's reported bitrate. `TARGET_SIZE_RATIO` in `utils.py` controls the size target.
+- **Final check:** only publish an output whose actual size meets the budget. If encoding fails, the budget is too
+  small, or the result still exceeds it, return `False` and preserve any existing destination. Further lossy encoding
+  cannot guarantee unchanged visual quality, especially for already compressed sources.
+- **Intermediate:** `process_video` uses CRF 16 to limit additional generation loss before the final encode.
+- **Frame rate:** cards and video use the intermediate's nominal frame rate, explicitly set before encoding.
 - **Web ready:** `-movflags +faststart` so playback can start before the full file is downloaded.
 
 ## Requirements
@@ -48,6 +53,7 @@ Three notebooks orchestrate these steps over a whole folder of clips:
 - Python 3.9+
 - [`tqdm`](https://pypi.org/project/tqdm/) (for the progress bar in the notebook)
 - An `ffmpeg` binary. The project expects it at `./ffmpeg` (see the `ffmpeg_path` variable in `utils.py`). Either drop a static FFmpeg build there or change `ffmpeg_path` to your system FFmpeg (e.g. `"ffmpeg"`).
+- `ffprobe` on `PATH` (normally installed with FFmpeg), or set `ffprobe_path` in `utils.py`.
 
 ```bash
 pip install tqdm
@@ -67,8 +73,7 @@ pip install tqdm
 │   ├── sombras_logo.jpg   # Sombras Latinas logo
 │   └── intro_*.mp4        # Generated by make_intro()
 ├── to_compress/           # Drop your source .mp4 files here
-├── compressed/            # Output videos (baila_ / sombras_ / gen_<name>.mp4)
-└── thumbnail/             # Output thumbnails (baila_ / sombras_ / gen_<name>.jpg)
+└── compressed/            # Output videos (baila_ / sombras_ / gen_<name>.mp4)
 ```
 
 ## Usage
@@ -93,7 +98,7 @@ Place your `.mp4` files in `to_compress/` and run:
 import os
 from pathlib import Path
 from tqdm import tqdm
-from utils import process_video, concat_video, get_thumbnail
+from utils import process_video, concat_video
 
 source_folder = Path("to_compress")
 output_folder = Path("compressed")
@@ -104,28 +109,25 @@ for name in tqdm(os.listdir(source_folder)):
         continue
 
     # 1. Watermark + scale (intermediate)
-    process_video(
+    if not process_video(
         video_path=source_folder / name,
         output_file=Path("media/temp.mp4"),
         watermark_path=Path("media/baila_logo.png"),
-    )
+    ):
+        continue
 
     # 2. Prepend the intro + final compression
-    concat_video(
+    if not concat_video(
         intro_path=Path("media/intro_baila.mp4"),
         video_path=Path("media/temp.mp4"),
         output_path=output_folder / ("baila_" + name),
-    )
+        source_path=source_folder / name,
+    ):
+        continue
 
-    # 3. Generate the thumbnail
-    get_thumbnail(
-        video_path=output_folder / ("baila_" + name),
-        thumbnail_path=Path("thumbnail") / ("baila_" + name.replace(".mp4", ".jpg")),
-    )
 ```
 
-You'll get a compressed, watermarked, intro-prefixed `baila_<name>.mp4` in `compressed/` and a matching
-`baila_<name>.jpg` in `thumbnail/`.
+You'll get a compressed, watermarked, intro-prefixed `baila_<name>.mp4` in `compressed/`.
 
 ### 3. Batch-process without the logo
 
@@ -141,24 +143,22 @@ for name in tqdm(os.listdir(source_folder)):
         continue
 
     # 1. Scale — no watermark overlay
-    process_video(video_path=source_folder / name, output_file=Path("media/temp.mp4"))
+    if not process_video(video_path=source_folder / name, output_file=Path("media/temp.mp4")):
+        continue
 
     # 2. Prepend the unbranded intro + final compression
-    concat_video(
+    if not concat_video(
         intro_path=Path("media/intro_general.mp4"),
         video_path=Path("media/temp.mp4"),
         output_path=output_folder / ("gen_" + name),
-    )
+        source_path=source_folder / name,
+    ):
+        continue
 
-    # 3. Generate the thumbnail
-    get_thumbnail(
-        video_path=output_folder / ("gen_" + name),
-        thumbnail_path=Path("thumbnail") / ("gen_" + name.replace(".mp4", ".jpg")),
-    )
 ```
 
 The `gen_` prefix keeps these outputs from colliding with the branded `baila_` ones, so both pipelines can share
-`compressed/` and `thumbnail/`.
+`compressed/`.
 
 Want a *different* logo on the intro rather than none? No code change needed — pass any image as `watermark_path`:
 
@@ -172,10 +172,10 @@ make_intro(output_path=Path("media/intro_sombras.mp4"), watermark_path=Path("med
 
 Given `to_compress/dance01.mp4`, the pipeline produces:
 
-- `compressed/baila_dance01.mp4` — 720×1280 H.265 video, watermarked, with the branded intro, ready for upload.
-- `thumbnail/baila_dance01.jpg` — a cover frame taken at the 5-second mark.
+- `compressed/baila_dance01.mp4` — H.265 video up to 720×1280, watermarked, with branded intro/outro cards, ready for
+  upload.
 
 ## Notes
 
 - Each function returns `True` on success and `False` on failure (FFmpeg errors are printed to stdout).
-- Tune `crf` and `preset` in `ENCODE_ARGS` (top of `utils.py`) to trade off file size against quality.
+- Tune `TARGET_SIZE_RATIO` for the byte budget and `preset` in `ENCODE_ARGS` for encoding speed versus efficiency.
