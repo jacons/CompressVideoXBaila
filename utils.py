@@ -146,7 +146,7 @@ def concat_video(intro_path: Path, video_path: Path, output_path: Path, *, sourc
         clip = probe_media(video_path)
         intro = probe_media(intro_path)
         video = next(s for s in clip["streams"] if s["codec_type"] == "video")
-        fps = Fraction(video["r_frame_rate"])
+        fps = Fraction(video["avg_frame_rate"])  # r_frame_rate can be 120 on 30 fps phone videos
         if fps <= 0:
             raise ValueError("Invalid source frame rate")
         width, height = video["width"], video["height"]
